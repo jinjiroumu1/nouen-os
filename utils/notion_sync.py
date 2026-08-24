@@ -52,39 +52,63 @@ def save_farm_diary(date, weather, crop, work_done, observation, question, hypot
         return
     label = SOURCE_TYPE_LABEL.get(source_type, source_type)
     title_text = f"{date} / {crop}" if crop else str(date)
+
+    # 「書いた人」「いいね数」プロパティが存在しない場合は自動追加
+    _ensure_diary_properties(client)
+
+    # 基本プロパティで保存を試みる。「書いた人」等でエラーが出た場合は
+    # それらを除いて再試行する
+    base_props = {
+        "タイトル":     _title(title_text),
+        "日付":         _date(date),
+        "天候":         _select(weather),
+        "作物":         _rich_text(crop),
+        "作業内容":     _rich_text(work_done),
+        "観察・気づき": _rich_text(observation),
+        "疑問・問い":   _rich_text(question),
+        "仮説":         _rich_text(hypothesis),
+        "知識の種別":   _select(label),
+    }
+    extra_props = {
+        "書いた人": _rich_text(author),
+        "いいね数": {"number": 0},
+    }
     try:
         client.pages.create(
             parent={"database_id": DB_IDS["farm_diary"]},
-            properties={
-                "タイトル":     _title(title_text),
-                "日付":         _date(date),
-                "天候":         _select(weather),
-                "作物":         _rich_text(crop),
-                "作業内容":     _rich_text(work_done),
-                "観察・気づき": _rich_text(observation),
-                "疑問・問い":   _rich_text(question),
-                "仮説":         _rich_text(hypothesis),
-                "知識の種別":   _select(label),
-                "書いた人":     _rich_text(author),
-                "いいね数":     {"number": 0},
-            },
+            properties={**base_props, **extra_props},
         )
-    except Exception as e:
-        st.warning(f"Notion同期エラー（農業日誌）: {e}")
+    except Exception:
+        # 追加プロパティが原因の場合は基本プロパティのみで再試行
+        try:
+            client.pages.create(
+                parent={"database_id": DB_IDS["farm_diary"]},
+                properties=base_props,
+            )
+        except Exception as e:
+            st.warning(f"Notion同期エラー（農業日誌）: {e}")
 
 
-def _ensure_likes_property(client) -> None:
-    """農業日誌DBに「いいね数」numberプロパティがなければ追加する。"""
+def _ensure_diary_properties(client) -> None:
+    """農業日誌DBに「書いた人」「いいね数」プロパティがなければ自動追加する。"""
     db_id = DB_IDS["farm_diary"]
     try:
         db = client.databases.retrieve(database_id=db_id)
-        if "いいね数" not in db.get("properties", {}):
-            client.databases.update(
-                database_id=db_id,
-                properties={"いいね数": {"number": {}}},
-            )
+        existing = db.get("properties", {})
+        to_add = {}
+        if "書いた人" not in existing:
+            to_add["書いた人"] = {"rich_text": {}}
+        if "いいね数" not in existing:
+            to_add["いいね数"] = {"number": {}}
+        if to_add:
+            client.databases.update(database_id=db_id, properties=to_add)
     except Exception:
-        pass  # 取得・更新失敗は呼び出し元のエラーに任せる
+        pass  # プロパティ追加失敗は無視して保存を続行
+
+
+def _ensure_likes_property(client) -> None:
+    """後方互換のため残す。_ensure_diary_propertiesに委譲。"""
+    _ensure_diary_properties(client)
 
 
 def update_farm_diary_likes(page_id: str, current_likes: int) -> tuple[bool, str]:
