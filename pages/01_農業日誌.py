@@ -1,7 +1,6 @@
 import streamlit as st
 import pandas as pd
 from datetime import date
-from db.database import get_connection
 from utils.notion_sync import save_farm_diary, update_farm_diary_likes
 from utils.ai_advisor import get_ai_response, MAX_TURNS
 
@@ -56,16 +55,6 @@ with st.expander("📝 新しい日誌を書く", expanded=True):
 
         submitted = st.form_submit_button("記録する")
         if submitted:
-            conn = get_connection()
-            conn.execute(
-                """INSERT INTO farm_diary
-                   (date, weather, crop, work_done, observation, question, hypothesis, source_type)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (str(entry_date), weather, crop, work_done, observation,
-                 question, hypothesis, source_type),
-            )
-            conn.commit()
-            conn.close()
             save_farm_diary(entry_date, weather, crop, work_done, observation,
                             question, hypothesis, source_type, author)
 
@@ -182,14 +171,7 @@ def _load_diary_from_notion():
         st.warning(f"Notionから日誌を取得できませんでした: {e}")
         return []
 
-notion_rows = _load_diary_from_notion()
-
-# SQLiteにもあれば合わせて表示
-conn = get_connection()
-sqlite_rows = [dict(r) for r in conn.execute("SELECT * FROM farm_diary ORDER BY date DESC, id DESC").fetchall()]
-conn.close()
-
-all_rows = notion_rows if notion_rows else sqlite_rows
+all_rows = _load_diary_from_notion()
 
 if not all_rows:
     st.info("まだ日誌がありません。上のフォームから記録を始めましょう。")
