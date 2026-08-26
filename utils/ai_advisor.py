@@ -213,9 +213,15 @@ def _call_claude(system, first_message, chat_history, use_books=True, extra_pdfs
             "Streamlit Cloud の Secrets に追加してください。"
         )
 
-    # ── PDF/Word は一時的に無効化（BadRequestError 診断中）────
-    # use_books = False  ← 強制無効
-    pdf_blocks = []
+    # ── Wordのみ有効（use_books=True の場合のみ）────────────
+    if use_books:
+        from utils.book_loader import load_word_books
+        word_books = load_word_books(keywords=book_keywords, char_limit=3000)
+        if word_books:
+            book_texts = "\n\n".join(
+                f"【書籍：{b['name']}】\n{b['text']}" for b in word_books
+            )
+            system = system + f"\n\n【参照書籍テキスト】\n{book_texts}"
 
     # スプレッドシートデータをシステムプロンプトに追加
     from utils.sheets_loader import load_sheets
@@ -593,7 +599,7 @@ def get_ai_response_accounting(question: str, chat_history: list) -> str:
 """
     import re as _re
     keywords = [w for w in _re.split(r'[\s、。・,]+', question) if len(w) >= 2][:5]
-    return _call_claude(system, question, chat_history, use_books=True, book_keywords=keywords)
+    return _call_claude(system, question, chat_history, use_books=False, book_keywords=keywords)
 
 
 def extract_delivery_note(image_bytes: bytes, media_type: str) -> dict:

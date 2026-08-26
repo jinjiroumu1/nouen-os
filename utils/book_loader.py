@@ -111,6 +111,50 @@ def load_relevant_books(keywords: list[str], max_files: int = 2) -> list[dict]:
 
 
 @st.cache_data(ttl=1800)
+def load_word_books(keywords: list[str] | None = None, char_limit: int = 3000) -> list[dict]:
+    """
+    Google DriveフォルダのWordファイル（.docx）のみ取得してテキストを返す。
+    keywords が指定された場合はファイル名に部分一致するもののみ返す。
+    返り値: [{"name": str, "type": "word", "text": str（char_limit文字以内）}]
+    """
+    folder_id = st.secrets.get("BOOK_FOLDER_ID", "")
+    if not folder_id:
+        return []
+    service = _drive_service()
+    if not service:
+        return []
+    try:
+        query = (
+            f"'{folder_id}' in parents"
+            f" and mimeType='{DOCX_MIME}'"
+            " and trashed=false"
+        )
+        result = service.files().list(
+            q=query,
+            fields="files(id, name, mimeType)",
+            pageSize=50,
+        ).execute()
+        files = result.get("files", [])
+    except Exception:
+        return []
+
+    # キーワードフィルタ
+    if keywords:
+        kw_lower = [k.lower() for k in keywords if k]
+        files = [f for f in files if any(kw in f["name"].lower() for kw in kw_lower)]
+
+    books = []
+    for f in files:
+        data = _download_bytes(service, f["id"])
+        if not data:
+            continue
+        text = _docx_to_text(data)
+        if text:
+            books.append({"name": f["name"], "type": "word", "text": text[:char_limit]})
+    return books
+
+
+@st.cache_data(ttl=1800)
 def load_books() -> list[dict]:
     """
     Google DriveフォルダのPDF・Wordを全件取得して返す。
