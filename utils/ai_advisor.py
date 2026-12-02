@@ -241,11 +241,14 @@ def _call_claude(system, first_message, chat_history, use_books=True, extra_pdfs
     try:
         response = client.messages.create(
             model="claude-haiku-4-5-20251001",
-            max_tokens=1200,
+            max_tokens=2000,
             system=system,
             messages=messages,
         )
-        return response.content[0].text
+        text = response.content[0].text
+        if response.stop_reason == "max_tokens":
+            text += "\n\n（※長いため途中で終わりました。続きを聞く場合は「続きを教えて」と送ってください）"
+        return text
     except Exception as e:
         err_detail = (
             f"**Claude API エラー**\n\n"
@@ -350,6 +353,8 @@ def _call_claude_with_web_search(system: str, query: str, vegetable: str, query_
                     block.text for block in resp.content
                     if getattr(block, "type", "") == "text"
                 )
+                if resp.stop_reason == "max_tokens":
+                    final_text += "\n\n（※長いため途中で終わりました。続きを聞く場合は「続きを教えて」と送ってください）"
                 break
 
             # tool_use ブロックをアシスタント側に追加してループ継続
