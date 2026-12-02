@@ -98,10 +98,13 @@ if st.session_state.diary_entry:
     user_turns = sum(1 for m in st.session_state.chat_history if m["role"] == "user")
 
     if user_turns < MAX_TURNS - 1:
-        user_input = st.chat_input(
-            f"勘ちゃんへの返事・追加の問い（あと{MAX_TURNS - 1 - user_turns}回）"
-        )
-        if user_input:
+        with st.form("diary_reply_form", clear_on_submit=True):
+            user_input = st.text_area(
+                f"勘ちゃんへの返事・追加の問い（あと{MAX_TURNS - 1 - user_turns}回）",
+                height=100,
+            )
+            submitted = st.form_submit_button("送信")
+        if submitted and user_input:
             st.session_state.ai_responses.append({"role": "user", "content": user_input})
             st.session_state.chat_history.append({"role": "user", "content": user_input})
 
