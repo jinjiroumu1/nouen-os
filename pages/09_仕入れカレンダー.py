@@ -270,7 +270,8 @@ with st.form("sch_form", clear_on_submit=True):
         _time_idx = TIME_OPTIONS.index(_time_saved) if _time_saved in TIME_OPTIONS else 0
         f_time_sel = st.selectbox("時間帯", TIME_OPTIONS, index=_time_idx)
         _unit_saved = edit_data.get("unit") or ""
-        _unit_idx = UNIT_OPTIONS.index(_unit_saved) if _unit_saved in UNIT_OPTIONS else len(UNIT_OPTIONS) - 1
+        _unit_default = _unit_saved if is_editing else "箱"
+        _unit_idx = UNIT_OPTIONS.index(_unit_default) if _unit_default in UNIT_OPTIONS else len(UNIT_OPTIONS) - 1
         f_unit_sel = st.selectbox("単位", UNIT_OPTIONS, index=_unit_idx)
         f_unit_other = ""
         if f_unit_sel == "その他":
