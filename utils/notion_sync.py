@@ -1071,6 +1071,267 @@ def save_oauth_token(service: str, access_token: str, refresh_token: str, expiry
         return False
 
 
+# ── 仕入れ予定DB ─────────────────────────────────────────────
+_purchase_schedule_db_id: str | None = None
+
+
+def _get_or_create_purchase_schedule_db(client) -> str:
+    """仕入れ予定DBのDB IDを返す。なければACCOUNTING_PAGE_IDの子として作成する。"""
+    global _purchase_schedule_db_id
+    if _purchase_schedule_db_id:
+        return _purchase_schedule_db_id
+    try:
+        blocks = client.blocks.children.list(block_id=ACCOUNTING_PAGE_ID, page_size=100)
+        for b in blocks.get("results", []):
+            if b.get("type") == "child_database":
+                if b.get("child_database", {}).get("title", "") == "仕入れ予定DB":
+                    _purchase_schedule_db_id = b["id"].replace("-", "")
+                    return _purchase_schedule_db_id
+    except Exception:
+        pass
+    db = client.databases.create(
+        parent={"type": "page_id", "page_id": ACCOUNTING_PAGE_ID},
+        title=[{"type": "text", "text": {"content": "仕入れ予定DB"}}],
+        properties={
+            "品目":           {"title": {}},
+            "届く日":         {"date": {}},
+            "終了時刻":       {"rich_text": {}},
+            "農家名":         {"rich_text": {}},
+            "数量":           {"number": {}},
+            "単位":           {"rich_text": {}},
+            "メモ":           {"rich_text": {}},
+            "状態":           {"select": {"options": [
+                {"name": "予定",    "color": "blue"},
+                {"name": "受取済み", "color": "green"},
+            ]}},
+            "繰り返し":       {"select": {"options": [
+                {"name": "なし", "color": "default"},
+                {"name": "毎週", "color": "yellow"},
+                {"name": "隔週", "color": "orange"},
+                {"name": "毎月", "color": "red"},
+            ]}},
+            "繰り返し終了日": {"date": {}},
+            "除外日":         {"rich_text": {}},
+        },
+    )
+    _purchase_schedule_db_id = db["id"].replace("-", "")
+    return _purchase_schedule_db_id
+
+
+def _ensure_purchase_schedule_properties(client, db_id: str) -> None:
+    """仕入れ予定DBに必要なプロパティがなければ追加する。"""
+    required = {
+        "終了時刻":       {"rich_text": {}},
+        "農家名":         {"rich_text": {}},
+        "数量":           {"number": {}},
+        "単位":           {"rich_text": {}},
+        "メモ":           {"rich_text": {}},
+        "状態":           {"select": {}},
+        "繰り返し":       {"select": {}},
+        "繰り返し終了日": {"date": {}},
+        "除外日":         {"rich_text": {}},
+    }
+    try:
+        db = client.databases.retrieve(database_id=db_id)
+        existing = db.get("properties", {})
+        to_add = {k: v for k, v in required.items() if k not in existing}
+        if to_add:
+            client.databases.update(database_id=db_id, properties=to_add)
+    except Exception:
+        pass
+
+
+@st.cache_data(ttl=60)
+def load_purchase_schedules() -> list[dict]:
+    """仕入れ予定DBから全件取得して返す。"""
+    client = _get_client()
+    if not client:
+        return []
+    try:
+        db_id = _get_or_create_purchase_schedule_db(client)
+    except Exception:
+        return []
+    _ensure_purchase_schedule_properties(client, db_id)
+    items = []
+    cursor = None
+    try:
+        while True:
+            params = {
+                "database_id": db_id,
+                "page_size": 100,
+                "sorts": [{"property": "届く日", "direction": "ascending"}],
+            }
+            if cursor:
+                params["start_cursor"] = cursor
+            res = client.databases.query(**params)
+            for page in res.get("results", []):
+                props = page.get("properties", {})
+
+                def _get_ttl(key, _p=props):
+                    return "".join(r.get("plain_text", "") for r in _p.get(key, {}).get("title", []))
+
+                def _get_txt(key, _p=props):
+                    return "".join(r.get("plain_text", "") for r in _p.get(key, {}).get("rich_text", []))
+
+                def _get_sel(key, _p=props):
+                    return (_p.get(key, {}).get("select") or {}).get("name", "")
+
+                def _get_dt(key, _p=props):
+                    d = _p.get(key, {}).get("date")
+                    return d["start"] if d else ""
+
+                def _get_num(key, _p=props):
+                    return _p.get(key, {}).get("number")
+
+                items.append({
+                    "page_id":       page["id"],
+                    "item_name":     _get_ttl("品目"),
+                    "delivery_date": _get_dt("届く日"),
+                    "time_range":    _get_txt("終了時刻"),
+                    "farmer":        _get_txt("農家名"),
+                    "quantity":      _get_num("数量"),
+                    "unit":          _get_txt("単位"),
+                    "memo":          _get_txt("メモ"),
+                    "status":        _get_sel("状態") or "予定",
+                    "repeat":        _get_sel("繰り返し") or "なし",
+                    "repeat_end":    _get_dt("繰り返し終了日"),
+                    "exclude_dates": _get_txt("除外日"),
+                })
+            if not res.get("has_more"):
+                break
+            cursor = res.get("next_cursor")
+    except Exception:
+        pass
+    return items
+
+
+def save_purchase_schedule(
+    item_name: str,
+    delivery_date: str,
+    time_range: str,
+    farmer: str,
+    quantity,
+    unit: str,
+    memo: str,
+    repeat: str,
+    repeat_end: str,
+    exclude_dates: str,
+) -> tuple[bool, str]:
+    """仕入れ予定DBに1件保存する。成功時 (True, "")、失敗時 (False, エラー文字列)。"""
+    client = _get_client()
+    if not client:
+        return False, "Notionクライアント初期化失敗"
+    try:
+        db_id = _get_or_create_purchase_schedule_db(client)
+    except RuntimeError as e:
+        return False, str(e)
+    _ensure_purchase_schedule_properties(client, db_id)
+    props = {
+        "品目":    _title(item_name),
+        "届く日":  _date(delivery_date),
+        "終了時刻": _rich_text(time_range),
+        "農家名":  _rich_text(farmer),
+        "単位":    _rich_text(unit),
+        "メモ":    _rich_text(memo),
+        "状態":    _select("予定"),
+        "繰り返し": _select(repeat or "なし"),
+        "除外日":  _rich_text(exclude_dates),
+    }
+    if quantity is not None:
+        props["数量"] = {"number": float(quantity)}
+    if repeat and repeat != "なし" and repeat_end:
+        props["繰り返し終了日"] = _date(repeat_end)
+    try:
+        client.pages.create(parent={"database_id": db_id}, properties=props)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def update_purchase_schedule_item(
+    page_id: str,
+    item_name: str,
+    delivery_date: str,
+    time_range: str,
+    farmer: str,
+    quantity,
+    unit: str,
+    memo: str,
+    repeat: str,
+    repeat_end: str,
+    exclude_dates: str,
+) -> tuple[bool, str]:
+    """仕入れ予定の既存ページを上書き更新する。"""
+    client = _get_client()
+    if not client:
+        return False, "Notionクライアント初期化失敗"
+    props = {
+        "品目":    _title(item_name),
+        "届く日":  _date(delivery_date),
+        "終了時刻": _rich_text(time_range),
+        "農家名":  _rich_text(farmer),
+        "単位":    _rich_text(unit),
+        "メモ":    _rich_text(memo),
+        "繰り返し": _select(repeat or "なし"),
+        "除外日":  _rich_text(exclude_dates),
+    }
+    if quantity is not None:
+        props["数量"] = {"number": float(quantity)}
+    else:
+        props["数量"] = {"number": None}
+    if repeat and repeat != "なし" and repeat_end:
+        props["繰り返し終了日"] = _date(repeat_end)
+    else:
+        props["繰り返し終了日"] = {"date": None}
+    try:
+        client.pages.update(page_id=page_id, properties=props)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def delete_purchase_schedule_item(page_id: str) -> tuple[bool, str]:
+    """仕入れ予定のページをアーカイブ（削除）する。"""
+    client = _get_client()
+    if not client:
+        return False, "Notionクライアント初期化失敗"
+    try:
+        client.pages.update(page_id=page_id, archived=True)
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def mark_purchase_schedule_received(page_id: str) -> tuple[bool, str]:
+    """仕入れ予定の状態を「受取済み」に更新する。"""
+    client = _get_client()
+    if not client:
+        return False, "Notionクライアント初期化失敗"
+    try:
+        client.pages.update(
+            page_id=page_id,
+            properties={"状態": _select("受取済み")},
+        )
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
+def purchase_schedule_to_rrule(repeat: str, repeat_end: str, exclude_dates: str) -> str:
+    """繰り返し設定をRRULE文字列に変換する（Googleカレンダー連携用。現在は呼び出さない）。"""
+    freq_map = {"毎週": "WEEKLY", "隔週": "WEEKLY;INTERVAL=2", "毎月": "MONTHLY"}
+    freq = freq_map.get(repeat, "")
+    if not freq:
+        return ""
+    rrule = f"RRULE:FREQ={freq}"
+    if repeat_end:
+        rrule += f";UNTIL={repeat_end.replace('-', '')}"
+    exdates = [d.strip().replace("-", "") for d in (exclude_dates or "").split(",") if d.strip()]
+    if exdates:
+        rrule += "\nEXDATE:" + ",".join(exdates)
+    return rrule
+
+
 def load_oauth_token(service: str) -> dict | None:
     """
     Notion OAuth Token DB から指定サービスのトークンを読み込む。

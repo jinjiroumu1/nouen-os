@@ -1,0 +1,452 @@
+import calendar as _cal
+import streamlit as st
+from datetime import date, timedelta
+from utils.notion_sync import (
+    load_purchase_schedules,
+    save_purchase_schedule,
+    update_purchase_schedule_item,
+    delete_purchase_schedule_item,
+    mark_purchase_schedule_received,
+)
+
+st.set_page_config(page_title="仕入れカレンダー", page_icon="📦", layout="wide")
+st.title("📦 仕入れカレンダー")
+st.caption("仕入れ予定を登録・管理します")
+
+# ─── ヘルパー関数 ──────────────────────────────────────────────
+
+def _expand_to_month(item: dict, year: int, month: int) -> list[date]:
+    """繰り返し予定をその月の日付リストに展開する。"""
+    start_str = item.get("delivery_date", "")
+    if not start_str:
+        return []
+    try:
+        start = date.fromisoformat(start_str[:10])
+    except Exception:
+        return []
+
+    repeat = item.get("repeat") or "なし"
+    end_str = item.get("repeat_end", "")
+    exclude_str = item.get("exclude_dates", "")
+
+    excludes: set[date] = set()
+    for s in (exclude_str or "").split(","):
+        s = s.strip()
+        if s:
+            try:
+                excludes.add(date.fromisoformat(s))
+            except Exception:
+                pass
+
+    month_first = date(year, month, 1)
+    month_last = date(year, month, _cal.monthrange(year, month)[1])
+
+    if repeat == "なし":
+        if start.year == year and start.month == month and start not in excludes:
+            return [start]
+        return []
+
+    try:
+        repeat_end = date.fromisoformat(end_str[:10]) if end_str else month_last
+    except Exception:
+        repeat_end = month_last
+
+    effective_end = min(repeat_end, month_last)
+    if start > effective_end:
+        return []
+
+    result = []
+
+    if repeat in ("毎週", "隔週"):
+        interval = 7 if repeat == "毎週" else 14
+        d = start
+        # advance d to >= month_first while keeping alignment
+        if d < month_first:
+            diff = (month_first - d).days
+            steps = diff // interval
+            d = d + timedelta(days=interval * steps)
+            if d < month_first:
+                d += timedelta(days=interval)
+        while d <= effective_end:
+            if d >= month_first and d not in excludes:
+                result.append(d)
+            d += timedelta(days=interval)
+
+    elif repeat == "毎月":
+        day = start.day
+        last_day = _cal.monthrange(year, month)[1]
+        d = date(year, month, min(day, last_day))
+        if start <= d <= effective_end and d not in excludes:
+            result.append(d)
+
+    return sorted(result)
+
+
+def _build_entries(schedules: list[dict], year: int, month: int) -> dict[date, list[dict]]:
+    result: dict[date, list[dict]] = {}
+    for item in schedules:
+        for d in _expand_to_month(item, year, month):
+            result.setdefault(d, []).append(item)
+    return result
+
+
+def _calendar_html(entries_by_date: dict, year: int, month: int) -> str:
+    today = date.today()
+    day_names = ["日", "月", "火", "水", "木", "金", "土"]
+
+    css = """
+<style>
+.cal-wrap{font-family:sans-serif;margin-bottom:8px}
+.cal-table{width:100%;border-collapse:collapse;table-layout:fixed}
+.cal-th{background:#2e7d32;color:#fff;text-align:center;padding:6px 2px;font-size:.85rem;font-weight:700}
+.cal-th.sun{background:#c62828}.cal-th.sat{background:#1565c0}
+.cal-td{border:1px solid #ddd;vertical-align:top;padding:4px;min-height:70px}
+.cal-td.today{background:#e8f5e9}.cal-td.empty{background:#f9f9f9}
+.day-num{font-weight:700;font-size:.82rem;margin-bottom:2px}
+.day-num.sun{color:#c62828}.day-num.sat{color:#1565c0}
+.cal-entry{background:#c8e6c9;border-radius:3px;padding:1px 4px;margin-bottom:2px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.7rem;cursor:default}
+.cal-entry.recv{background:#e0e0e0;color:#9e9e9e;text-decoration:line-through}
+.cal-more{color:#1565c0;font-size:.7rem}
+</style>"""
+
+    first_day = date(year, month, 1)
+    start_col = (first_day.weekday() + 1) % 7  # 0=Sun, 1=Mon, ..., 6=Sat
+    days_in_month = _cal.monthrange(year, month)[1]
+
+    header = "".join(
+        f'<th class="cal-th{"" if 0 < i < 6 else " sun" if i == 0 else " sat"}">{n}</th>'
+        for i, n in enumerate(day_names)
+    )
+
+    rows = []
+    current: list[str] = []
+
+    for _ in range(start_col):
+        current.append('<td class="cal-td empty"></td>')
+
+    for day_num in range(1, days_in_month + 1):
+        d = date(year, month, day_num)
+        dow = (d.weekday() + 1) % 7  # 0=Sun, 6=Sat
+        is_today = d == today
+
+        td_cls = "cal-td today" if is_today else "cal-td"
+        num_cls = "day-num sun" if dow == 0 else ("day-num sat" if dow == 6 else "day-num")
+
+        entries = entries_by_date.get(d, [])
+        inner = f'<div class="{num_cls}">{day_num}</div>'
+
+        for entry in entries[:3]:
+            name = entry.get("item_name", "")
+            farmer = entry.get("farmer", "")
+            label = f"{farmer} {name}".strip() if farmer else name
+            repeat = entry.get("repeat") or "なし"
+            received = entry.get("status") == "受取済み"
+            if received:
+                entry_cls = "cal-entry recv"
+                prefix = "✓ "
+            else:
+                entry_cls = "cal-entry"
+                prefix = "🔁 " if repeat != "なし" else ""
+            safe = label.replace('"', '&quot;').replace('<', '&lt;')
+            inner += f'<div class="{entry_cls}" title="{safe[:40]}">{prefix}{safe[:12]}</div>'
+
+        if len(entries) > 3:
+            inner += f'<div class="cal-more">+{len(entries) - 3}件</div>'
+
+        current.append(f'<td class="{td_cls}">{inner}</td>')
+
+        if len(current) == 7:
+            rows.append("<tr>" + "".join(current) + "</tr>")
+            current = []
+
+    if current:
+        while len(current) < 7:
+            current.append('<td class="cal-td empty"></td>')
+        rows.append("<tr>" + "".join(current) + "</tr>")
+
+    table_rows = "\n".join(rows)
+    return f"""{css}
+<div class="cal-wrap">
+<table class="cal-table">
+<tr>{header}</tr>
+{table_rows}
+</table>
+</div>"""
+
+
+# ─── 月ナビゲーション ──────────────────────────────────────────
+_today = date.today()
+if "cal_year" not in st.session_state:
+    st.session_state.cal_year = _today.year
+if "cal_month" not in st.session_state:
+    st.session_state.cal_month = _today.month
+
+year = st.session_state.cal_year
+month = st.session_state.cal_month
+
+nav1, nav2, nav3, nav4 = st.columns([1, 3, 1, 1])
+with nav1:
+    if st.button("◀ 前月", key="cal_prev"):
+        m, y = month - 1, year
+        if m < 1:
+            m, y = 12, y - 1
+        st.session_state.cal_year, st.session_state.cal_month = y, m
+        st.rerun()
+with nav3:
+    if st.button("今月", key="cal_today_btn"):
+        st.session_state.cal_year = _today.year
+        st.session_state.cal_month = _today.month
+        st.rerun()
+with nav4:
+    if st.button("次月 ▶", key="cal_next"):
+        m, y = month + 1, year
+        if m > 12:
+            m, y = 1, y + 1
+        st.session_state.cal_year, st.session_state.cal_month = y, m
+        st.rerun()
+with nav2:
+    st.markdown(f"### {year}年 {month}月")
+
+# ─── カレンダー表示 ───────────────────────────────────────────
+schedules = load_purchase_schedules()
+entries_by_date = _build_entries(schedules, year, month)
+st.markdown(_calendar_html(entries_by_date, year, month), unsafe_allow_html=True)
+
+st.markdown("---")
+
+# ─── 登録・編集フォーム ──────────────────────────────────────────
+edit_id: str | None = st.session_state.get("sch_edit_id")
+edit_data: dict = st.session_state.get("sch_edit_data", {})
+is_editing = bool(edit_id)
+
+REPEAT_OPTIONS = ["なし", "毎週", "隔週", "毎月"]
+
+
+def _to_date(val, default):
+    if val:
+        try:
+            return date.fromisoformat(str(val)[:10])
+        except Exception:
+            pass
+    return default
+
+
+if is_editing:
+    st.subheader("✏️ 予定を編集する")
+    if (edit_data.get("repeat") or "なし") != "なし":
+        st.warning("⚠️ 繰り返しの元予定全体が変わります")
+else:
+    st.subheader("📝 予定を登録する")
+
+with st.form("sch_form", clear_on_submit=True):
+    col1, col2 = st.columns(2)
+    with col1:
+        f_delivery = st.date_input(
+            "届く日 *",
+            value=_to_date(edit_data.get("delivery_date"), _today),
+        )
+        f_farmer = st.text_input(
+            "農家名",
+            value=edit_data.get("farmer") or "",
+        )
+        f_qty = st.number_input(
+            "数量",
+            value=float(edit_data.get("quantity") or 0),
+            min_value=0.0,
+            step=0.5,
+        )
+    with col2:
+        f_item = st.text_input(
+            "品目 *",
+            value=edit_data.get("item_name") or "",
+        )
+        f_time = st.text_input(
+            "時間帯（任意）",
+            value=edit_data.get("time_range") or "",
+            placeholder="例：10:00〜12:00",
+        )
+        f_unit = st.text_input(
+            "単位",
+            value=edit_data.get("unit") or "",
+            placeholder="例：袋、kg、本",
+        )
+
+    f_memo = st.text_area(
+        "メモ（任意）",
+        value=edit_data.get("memo") or "",
+        height=68,
+    )
+
+    col3, col4 = st.columns(2)
+    with col3:
+        _repeat_val = edit_data.get("repeat") or "なし"
+        _repeat_idx = REPEAT_OPTIONS.index(_repeat_val) if _repeat_val in REPEAT_OPTIONS else 0
+        f_repeat = st.selectbox("繰り返し", REPEAT_OPTIONS, index=_repeat_idx)
+    with col4:
+        f_repeat_end = st.date_input(
+            "繰り返し終了日（繰り返しの場合は必須）",
+            value=_to_date(edit_data.get("repeat_end"), None),
+        )
+
+    f_exclude = st.text_input(
+        "除外日（YYYY-MM-DD をカンマ区切り）",
+        value=edit_data.get("exclude_dates") or "",
+        placeholder="例：2026-12-25, 2027-01-01",
+    )
+
+    col_sub, col_can = st.columns([2, 1])
+    with col_sub:
+        submitted = st.form_submit_button(
+            "💾 修正を保存する" if is_editing else "💾 予定を登録する",
+            use_container_width=True,
+        )
+    with col_can:
+        cancelled = st.form_submit_button("キャンセル", use_container_width=True) if is_editing else False
+
+if cancelled:
+    st.session_state.pop("sch_edit_id", None)
+    st.session_state.pop("sch_edit_data", None)
+    st.rerun()
+
+if submitted:
+    if not f_item:
+        st.error("品目は必須です。")
+    elif f_repeat != "なし" and not f_repeat_end:
+        st.error("繰り返しを設定する場合は「繰り返し終了日」が必須です。")
+    else:
+        repeat_end_str = str(f_repeat_end) if (f_repeat != "なし" and f_repeat_end) else ""
+        qty_val = f_qty if f_qty > 0 else None
+
+        if is_editing:
+            ok, err = update_purchase_schedule_item(
+                page_id=edit_id,
+                item_name=f_item,
+                delivery_date=str(f_delivery),
+                time_range=f_time,
+                farmer=f_farmer,
+                quantity=qty_val,
+                unit=f_unit,
+                memo=f_memo,
+                repeat=f_repeat,
+                repeat_end=repeat_end_str,
+                exclude_dates=f_exclude,
+            )
+            if ok:
+                st.success("✅ 予定を更新しました！")
+                st.session_state.pop("sch_edit_id", None)
+                st.session_state.pop("sch_edit_data", None)
+                load_purchase_schedules.clear()
+                st.rerun()
+            else:
+                st.error(f"更新失敗: {err}")
+        else:
+            ok, err = save_purchase_schedule(
+                item_name=f_item,
+                delivery_date=str(f_delivery),
+                time_range=f_time,
+                farmer=f_farmer,
+                quantity=qty_val,
+                unit=f_unit,
+                memo=f_memo,
+                repeat=f_repeat,
+                repeat_end=repeat_end_str,
+                exclude_dates=f_exclude,
+            )
+            if ok:
+                st.success("✅ 予定を登録しました！")
+                load_purchase_schedules.clear()
+                st.rerun()
+            else:
+                st.error(f"登録失敗: {err}")
+
+st.markdown("---")
+
+# ─── 表示中の月の予定一覧 ──────────────────────────────────────
+st.subheader(f"📋 {year}年{month}月の予定一覧")
+
+month_items: list[tuple[date, dict]] = []
+for item in schedules:
+    for d in _expand_to_month(item, year, month):
+        month_items.append((d, item))
+month_items.sort(key=lambda x: x[0])
+
+if not month_items:
+    st.caption("この月に予定はありません。")
+else:
+    delete_pending: str | None = st.session_state.get("sch_delete_pending")
+    shown_confirm: set[str] = set()
+
+    for d, item in month_items:
+        page_id = item["page_id"]
+        item_name = item.get("item_name", "")
+        farmer = item.get("farmer", "")
+        time_range = item.get("time_range", "")
+        qty = item.get("quantity")
+        unit = item.get("unit", "")
+        status = item.get("status", "予定")
+        repeat = item.get("repeat") or "なし"
+        memo = item.get("memo", "")
+
+        qty_str = f"{qty}{unit}".strip() if qty is not None else unit
+        label_parts = [str(d)]
+        if time_range:
+            label_parts.append(time_range)
+        if farmer:
+            label_parts.append(farmer)
+        label_parts.append(item_name)
+        if qty_str:
+            label_parts.append(qty_str)
+        if repeat != "なし":
+            label_parts.append(f"（{repeat}）")
+
+        status_icon = "✅" if status == "受取済み" else "📦"
+        head = "　".join(label_parts)
+        if memo:
+            head += f"　📝{memo}"
+
+        with st.container(border=True):
+            c1, c2, c3, c4 = st.columns([6, 1, 1, 1])
+            c1.markdown(f"{status_icon} **{head}**")
+
+            # 受取済みボタン（単発のみ）
+            if status != "受取済み" and repeat == "なし":
+                if c2.button("✅", key=f"recv_{page_id}_{d}", help="受取済みにする"):
+                    ok, err = mark_purchase_schedule_received(page_id)
+                    if ok:
+                        load_purchase_schedules.clear()
+                        st.rerun()
+                    else:
+                        st.error(f"更新失敗: {err}")
+            else:
+                c2.empty()
+
+            if c3.button("✏️", key=f"edit_{page_id}_{d}", help="編集"):
+                st.session_state["sch_edit_id"] = page_id
+                st.session_state["sch_edit_data"] = item
+                st.rerun()
+
+            if c4.button("🗑️", key=f"del_{page_id}_{d}", help="削除"):
+                st.session_state["sch_delete_pending"] = page_id
+                st.session_state.pop("sch_edit_id", None)
+                st.session_state.pop("sch_edit_data", None)
+                st.rerun()
+
+            if delete_pending == page_id and page_id not in shown_confirm:
+                shown_confirm.add(page_id)
+                if repeat != "なし":
+                    st.warning("⚠️ 繰り返しの元予定全体が削除されます。よろしいですか？")
+                else:
+                    st.warning("⚠️ この予定を削除しますか？")
+                conf_col, canc_col = st.columns([1, 1])
+                if conf_col.button("削除する", key=f"confirm_del_{page_id}", type="primary"):
+                    ok, err = delete_purchase_schedule_item(page_id)
+                    if ok:
+                        st.session_state.pop("sch_delete_pending", None)
+                        load_purchase_schedules.clear()
+                        st.rerun()
+                    else:
+                        st.error(f"削除失敗: {err}")
+                if canc_col.button("キャンセル", key=f"cancel_del_{page_id}"):
+                    st.session_state.pop("sch_delete_pending", None)
+                    st.rerun()
