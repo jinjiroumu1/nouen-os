@@ -1302,15 +1302,15 @@ def delete_purchase_schedule_item(page_id: str) -> tuple[bool, str]:
         return False, str(e)
 
 
-def mark_purchase_schedule_received(page_id: str) -> tuple[bool, str]:
-    """仕入れ予定の状態を「受取済み」に更新する。"""
+def mark_purchase_schedule_received(page_id: str, status: str = "受取済み") -> tuple[bool, str]:
+    """仕入れ予定の状態を更新する。デフォルトは「受取済み」。「予定」を渡すと取り消せる。"""
     client = _get_client()
     if not client:
         return False, "Notionクライアント初期化失敗"
     try:
         client.pages.update(
             page_id=page_id,
-            properties={"状態": _select("受取済み")},
+            properties={"状態": _select(status)},
         )
         return True, ""
     except Exception as e:
