@@ -221,6 +221,8 @@ edit_data: dict = st.session_state.get("sch_edit_data", {})
 is_editing = bool(edit_id)
 
 REPEAT_OPTIONS = ["なし", "毎週", "隔週", "毎月"]
+TIME_OPTIONS = ["指定なし", "午前中", "14〜16時", "16〜18時", "18〜20時", "19〜21時"]
+UNIT_OPTIONS = ["個", "袋", "箱", "パック", "束", "本", "kg", "g", "ケース", "その他"]
 
 
 def _to_date(val, default):
@@ -250,27 +252,33 @@ with st.form("sch_form", clear_on_submit=True):
             "農家名",
             value=edit_data.get("farmer") or "",
         )
+        _qty_raw = edit_data.get("quantity")
+        _qty_init = int(float(_qty_raw)) if _qty_raw is not None else 1
         f_qty = st.number_input(
             "数量",
-            value=float(edit_data.get("quantity") or 0),
-            min_value=0.0,
-            step=0.5,
+            value=_qty_init,
+            min_value=1,
+            step=1,
+            format="%d",
         )
     with col2:
         f_item = st.text_input(
             "品目 *",
             value=edit_data.get("item_name") or "",
         )
-        f_time = st.text_input(
-            "時間帯（任意）",
-            value=edit_data.get("time_range") or "",
-            placeholder="例：10:00〜12:00",
-        )
-        f_unit = st.text_input(
-            "単位",
-            value=edit_data.get("unit") or "",
-            placeholder="例：袋、kg、本",
-        )
+        _time_saved = edit_data.get("time_range") or ""
+        _time_idx = TIME_OPTIONS.index(_time_saved) if _time_saved in TIME_OPTIONS else 0
+        f_time_sel = st.selectbox("時間帯", TIME_OPTIONS, index=_time_idx)
+        _unit_saved = edit_data.get("unit") or ""
+        _unit_idx = UNIT_OPTIONS.index(_unit_saved) if _unit_saved in UNIT_OPTIONS else len(UNIT_OPTIONS) - 1
+        f_unit_sel = st.selectbox("単位", UNIT_OPTIONS, index=_unit_idx)
+        f_unit_other = ""
+        if f_unit_sel == "その他":
+            f_unit_other = st.text_input(
+                "単位（自由入力）",
+                value=_unit_saved if _unit_saved not in UNIT_OPTIONS else "",
+                placeholder="例：樽、コンテナ",
+            )
 
     f_memo = st.text_area(
         "メモ（任意）",
@@ -316,17 +324,19 @@ if submitted:
         st.error("繰り返しを設定する場合は「繰り返し終了日」が必須です。")
     else:
         repeat_end_str = str(f_repeat_end) if (f_repeat != "なし" and f_repeat_end) else ""
-        qty_val = f_qty if f_qty > 0 else None
+        time_val = "" if f_time_sel == "指定なし" else f_time_sel
+        unit_val = f_unit_other.strip() if f_unit_sel == "その他" else f_unit_sel
+        qty_val = int(f_qty)
 
         if is_editing:
             ok, err = update_purchase_schedule_item(
                 page_id=edit_id,
                 item_name=f_item,
                 delivery_date=str(f_delivery),
-                time_range=f_time,
+                time_range=time_val,
                 farmer=f_farmer,
                 quantity=qty_val,
-                unit=f_unit,
+                unit=unit_val,
                 memo=f_memo,
                 repeat=f_repeat,
                 repeat_end=repeat_end_str,
@@ -344,10 +354,10 @@ if submitted:
             ok, err = save_purchase_schedule(
                 item_name=f_item,
                 delivery_date=str(f_delivery),
-                time_range=f_time,
+                time_range=time_val,
                 farmer=f_farmer,
                 quantity=qty_val,
-                unit=f_unit,
+                unit=unit_val,
                 memo=f_memo,
                 repeat=f_repeat,
                 repeat_end=repeat_end_str,
@@ -388,7 +398,8 @@ else:
         repeat = item.get("repeat") or "なし"
         memo = item.get("memo", "")
 
-        qty_str = f"{qty}{unit}".strip() if qty is not None else unit
+        qty_disp = int(qty) if qty is not None and float(qty) == int(float(qty)) else qty
+        qty_str = f"{qty_disp}{unit}".strip() if qty is not None else unit
         label_parts = [str(d)]
         if time_range:
             label_parts.append(time_range)

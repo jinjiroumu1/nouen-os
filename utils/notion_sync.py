@@ -1238,7 +1238,7 @@ def save_purchase_schedule(
         "除外日":  _rich_text(exclude_dates),
     }
     if quantity is not None:
-        props["数量"] = {"number": float(quantity)}
+        props["数量"] = {"number": int(quantity)}
     if repeat and repeat != "なし" and repeat_end:
         props["繰り返し終了日"] = _date(repeat_end)
     try:
@@ -1276,7 +1276,7 @@ def update_purchase_schedule_item(
         "除外日":  _rich_text(exclude_dates),
     }
     if quantity is not None:
-        props["数量"] = {"number": float(quantity)}
+        props["数量"] = {"number": int(quantity)}
     else:
         props["数量"] = {"number": None}
     if repeat and repeat != "なし" and repeat_end:
